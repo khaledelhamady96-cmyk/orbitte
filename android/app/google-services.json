@@ -1,0 +1,30 @@
+{
+  "project_info": {
+    "project_number": "597162329128",
+    "firebase_url": "https://orbitte-9adda-default-rtdb.firebaseio.com",
+    "project_id": "orbitte-9adda",
+    "storage_bucket": "orbitte-9adda.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:597162329128:android:bd91dceba386777dbbe11d",
+        "android_client_info": {
+          "package_name": "com.orbitte.erp"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyAnVg817dVAMc8X1KrJ6xTWFnODstdx13s"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

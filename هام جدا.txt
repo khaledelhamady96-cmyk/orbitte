@@ -1,0 +1,12 @@
+npm start for host local 
+vercel --prod   for upload update
+admin
+5102025
+user	
+12345
+https://orbitte-9adda.web.app/
+https://orbitte.vercel.app/
+npx cap sync android
+firebase login	
+firebase init
+firebase deploy --only hosting

@@ -1,0 +1,8 @@
+{
+  "projects": {
+    "default": "orbitte-9adda",
+    "npm run build": "orbitte-9adda"
+  },
+  "targets": {},
+  "etags": {}
+}
