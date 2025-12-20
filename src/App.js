@@ -262,9 +262,26 @@ const App = () => {
             setSalesInput(prev => ({...prev, invNum: 1000 + snap.size + 1}));
         }, (error) => handleSnapshotError(error, "invoices"));
         const unsubPur = onSnapshot(query(collection(db, getCollectionPath("purchases")), orderBy("date", "desc")), (snap) => {
-            setPurchases(snap.docs.map(d => ({ id: d.id, ...d.data(), total: parseNumber(d.data().total), paid: parseNumber(d.data().paid), remaining: parseNumber(d.data().remaining) })));
-            setPurchaseInput(prev => ({...prev, invNum: 2000 + snap.size + 1}));
-        }, (error) => handleSnapshotError(error, "purchases"));
+    const fetchedPurchases = snap.docs.map(d => {
+        const data = d.data();
+        return {
+            id: d.id,
+            ...data,
+            total: parseNumber(data.total),
+            paid: parseNumber(data.paid),
+            remaining: parseNumber(data.remaining),
+            // الحماية هنا: التأكد من أن الأصناف داخل الفاتورة لا تسبب انهياراً إذا حُذف الصنف الأصلي
+            items: (data.items || []).map(item => ({
+                ...item,
+                stock: item?.stock !== undefined ? parseNumber(item.stock) : 0,
+                price: parseNumber(item.price || item.cost)
+            }))
+        };
+    });
+    setPurchases(fetchedPurchases);
+    setPurchaseInput(prev => ({...prev, invNum: 2000 + snap.size + 1}));
+}, (error) => handleSnapshotError(error, "purchases"));
+
         const unsubTrans = onSnapshot(query(collection(db, getCollectionPath("transactions")), orderBy("date", "desc")), (snap) => setTransactions(snap.docs.map(d => ({ id: d.id, ...d.data(), amount: parseNumber(d.data().amount) }))), (error) => handleSnapshotError(error, "transactions"));
         const unsubEmp = onSnapshot(query(collection(db, getCollectionPath("employees")), orderBy("name", "asc")), (snap) => setEmployees(snap.docs.map(d => ({ id: d.id, ...d.data(), salary: parseNumber(d.data().salary) }))), (error) => handleSnapshotError(error, "employees"));
         const unsubAssets = onSnapshot(collection(db, getCollectionPath("assets")), (snap) => setAssets(snap.docs.map(d => ({id: d.id, ...d.data()}))), (error) => handleSnapshotError(error, "assets"));
@@ -532,57 +549,88 @@ const App = () => {
     }, [invoices, purchases, navigateTo]);
 
     const deletePurchase = (purchase) => {
-        confirmWrapper("هل أنت متأكد من حذف الفاتورة؟", async () => {
-            setLoading(true);
-            try {
-                if (!db || !userId) throw new Error("Firebase not ready.");
-                await runTransaction(db, async (t) => {
-                    if (purchase.type !== 'maintenance') {
-                        for (const item of purchase.items) {
-                            const ref = doc(db, getCollectionPath("products"), item.id);
-                            const snap = await t.get(ref);
-                            t.update(ref, { stock: parseNumber(snap.data().stock) - item.qty });
-                        }
-                    }
-                    // عكس حركة الخزينة (صادر) إذا كانت الدفعة نقدية
-                    if (purchase.paid > 0 && purchase.paymentMethod === 'cash') {
-                        const reasonToFind = `شراء ${purchase.invNum}`;
-                        const q = query(collection(db, getCollectionPath("transactions")), where("reason", "==", reasonToFind));
-                        const snapshots = await getDocs(q);
-                        if (!snapshots.empty) { snapshots.forEach(docToDelete => t.delete(doc(db, getCollectionPath("transactions"), docToDelete.id))); } 
-                    }
-                    t.delete(doc(db, getCollectionPath("purchases"), purchase.id));
-                });
-                customAlert(`تم الحذف.`, 'success');
-            } catch (e) { console.error(e); customAlert(`خطأ: ${e.message}`, 'error'); } finally { setLoading(false); }
-        });
-    };
-
-    const deleteInvoice = (invoice) => {
-        confirmWrapper("هل أنت متأكد من حذف الفاتورة؟", async () => {
-            setLoading(true);
-            try {
-                if (!db || !userId) throw new Error("Firebase not ready.");
-                await runTransaction(db, async (t) => {
-                    for (const item of invoice.items) {
+    confirmWrapper("⚠️ تحذير: سيتم حذف الفاتورة نهائياً وتحديث المخزون للأصناف الموجودة فقط. هل تريد الاستمرار؟", async () => {
+        setLoading(true);
+        try {
+            if (!db || !userId) throw new Error("Firebase not ready.");
+            
+            await runTransaction(db, async (t) => {
+                // 1. تحديث المخزون للأصناف التي لا تزال موجودة فقط
+                if (purchase.items && purchase.items.length > 0) {
+                    for (const item of purchase.items) {
                         const ref = doc(db, getCollectionPath("products"), item.id);
                         const snap = await t.get(ref);
-                        t.update(ref, { stock: parseNumber(snap.data().stock) + item.qty });
+                        
+                        // إذا كان الصنف موجوداً في المخزن، اخصم الكمية
+                        if (snap.exists()) {
+                            const currentStock = parseNumber(snap.data().stock);
+                            t.update(ref, { stock: currentStock - item.qty });
+                        }
                     }
-                       // عكس حركة الخزينة (وارد) إذا كانت الدفعة نقدية
+                }
+
+                // 2. عكس حركة الخزينة (إذا كانت نقدية)
+                if (purchase.paid > 0 && purchase.paymentMethod === 'cash') {
+                    const reasonToFind = `شراء ${purchase.invNum}`;
+                    const q = query(collection(db, getCollectionPath("transactions")), where("reason", "==", reasonToFind));
+                    const snapshots = await getDocs(q);
+                    if (!snapshots.empty) { 
+                        snapshots.forEach(docToDelete => t.delete(doc(db, getCollectionPath("transactions"), docToDelete.id))); 
+                    } 
+                }
+
+                // 3. المسح النهائي للفاتورة
+                t.delete(doc(db, getCollectionPath("purchases"), purchase.id));
+            });
+            customAlert(`تم حذف الفاتورة بنجاح.`, 'success');
+        } catch (e) { 
+            console.error(e); 
+            customAlert(`فشل المسح: ${e.message}`, 'error'); 
+        } finally { 
+            setLoading(false); 
+        }
+    });
+};
+    const deleteInvoice = (invoice) => {
+        confirmWrapper("هل أنت متأكد من حذف فاتورة المبيعات؟ سيتم عكس المخزون للأصناف الموجودة فقط.", async () => {
+            setLoading(true);
+            try {
+                if (!db || !userId) throw new Error("Firebase not ready.");
+                
+                await runTransaction(db, async (t) => {
+                    if (invoice.items && invoice.items.length > 0) {
+                        for (const item of invoice.items) {
+                            const ref = doc(db, getCollectionPath("products"), item.id);
+                            const snap = await t.get(ref);
+                            
+                            // 🛡️ الحماية: إذا كان الصنف محذوفاً من المخزن، لا تحاول زيادة كميته
+                            if (snap.exists()) {
+                                const currentStock = parseNumber(snap.data().stock);
+                                t.update(ref, { stock: currentStock + item.qty });
+                            }
+                        }
+                    }
+
                     if (invoice.paid > 0 && invoice.paymentMethod === 'cash') {
                         const reasonToFind = invoice.isMaintenance ? `صيانة ${invoice.invNum}` : `بيع ${invoice.invNum}`;
                         const q = query(collection(db, getCollectionPath("transactions")), where("reason", "==", reasonToFind));
                         const snapshots = await getDocs(q);
-                        if (!snapshots.empty) { snapshots.forEach(docToDelete => t.delete(doc(db, getCollectionPath("transactions"), docToDelete.id))); } 
+                        if (!snapshots.empty) { 
+                            snapshots.forEach(docToDelete => t.delete(doc(db, getCollectionPath("transactions"), docToDelete.id))); 
+                        } 
                     }
+
                     t.delete(doc(db, getCollectionPath("invoices"), invoice.id));
                 });
-                customAlert(`تم الحذف.`, 'success');
-            } catch (e) { console.error(e); customAlert(`خطأ: ${e.message}`, 'error'); } finally { setLoading(false); }
+                customAlert(`تم الحذف بنجاح.`, 'success');
+            } catch (e) { 
+                console.error(e); 
+                customAlert(`خطأ: ${e.message}`, 'error'); 
+            } finally { 
+                setLoading(false); 
+            }
         });
     };
-    
     const addNewProduct = async () => {
         if (!newProdInput.name) return customAlert("أدخل اسم الصنف", 'error');
         if (!db || !userId) return customAlert("Firebase not ready.", 'error');
